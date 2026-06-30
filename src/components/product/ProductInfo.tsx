@@ -11,7 +11,7 @@ interface ProductInfoProps {
   product: {
     id: string;
     name: string;
-    description: string;
+    description: string | null;
     category: string;
     basePrice: string; // db schema says decimal/numeric string usually
     sizeVariants?: unknown;

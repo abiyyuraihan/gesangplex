@@ -23,7 +23,7 @@ interface Product {
   category: string;
   description: string | null;
   basePrice: any;
-  images: string[];
+  images: string[] | null;
 }
 
 interface ProductSectionProps {
