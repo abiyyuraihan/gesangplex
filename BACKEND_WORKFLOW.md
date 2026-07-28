@@ -21,10 +21,12 @@ GOOGLE_CLIENT_SECRET="your-google-client-secret"
 # Biteship (Shipping)
 BITESHIP_API_KEY="your-biteship-api-key"
 
-# Midtrans (Payment)
-MIDTRANS_SERVER_KEY="your-midtrans-server-key"
-MIDTRANS_CLIENT_KEY="your-midtrans-client-key"
-MIDTRANS_IS_PRODUCTION="false"
+# DOKU Payment Gateway (QRIS)
+DOKU_CLIENT_ID="your-doku-client-id"
+DOKU_SECRET_KEY="your-doku-secret-key"
+DOKU_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nyour-private-key\n-----END PRIVATE KEY-----"
+DOKU_MERCHANT_ID="your-doku-merchant-id"
+DOKU_IS_PRODUCTION="false"
 
 # Cloudflare R2 (Optional - for product images)
 CLOUDFLARE_R2_ACCESS_KEY_ID="your-access-key"
@@ -140,11 +142,13 @@ npm run start
 | `/api/shipping/areas` | GET    | Search areas (`?input=`)          |
 | `/api/shipping/rates` | POST   | Get shipping rates with insurance |
 
-### Payment
+### Payment (DOKU QRIS)
 
-| Endpoint                 | Method | Description                  |
-| ------------------------ | ------ | ---------------------------- |
-| `/api/payment/tokenizer` | POST   | Generate Midtrans Snap token |
+| Endpoint                     | Method | Description                                  |
+| ---------------------------- | ------ | -------------------------------------------- |
+| `/api/payment/tokenizer`     | POST   | Generate DOKU QRIS payment code              |
+| `/api/payment/notification`  | POST   | DOKU payment webhook (signature-verified)    |
+| `/api/payment/status`        | GET    | Poll payment status (`?orderId=`)            |
 
 ## 6. Promoting a User to Admin
 

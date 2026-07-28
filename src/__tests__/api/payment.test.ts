@@ -1,26 +1,28 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Mock midtrans-client
-vi.mock("midtrans-client", () => ({
-  default: {
-    Snap: vi.fn().mockImplementation(() => ({
-      createTransaction: vi.fn().mockResolvedValue({
-        token: "test-snap-token",
-        redirect_url: "https://app.sandbox.midtrans.com/snap/v2/test",
-      }),
-    })),
-  },
+// Mock the doku library
+vi.mock("@/lib/doku", () => ({
+  generateQRIS: vi.fn().mockResolvedValue({
+    responseCode: "2007000",
+    responseMessage: "Success",
+    referenceNo: "DOKU-REF-123",
+    partnerReferenceNo: "GS-123-abc",
+    qrContent: "00020101021226680016COM.NOBUBANK.WWW01189360050300000898240207TEST12340303UMI51440014ID.CO.QRIS.WWW0215ID2020093000010303UMI5204541253033605802ID5913Test Merchant6007Jakarta61051234562070703A016304B3F4",
+    qrUrl: null,
+  }),
+  verifyNotificationSignature: vi.fn().mockReturnValue(true),
+  getB2BAccessToken: vi.fn().mockResolvedValue("mock-access-token"),
 }));
 
-describe("Payment API", () => {
+describe("Payment API — DOKU QRIS", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  describe("POST /api/payment/tokenizer", () => {
-    it("should generate snap token with required fields", async () => {
+  describe("POST /api/payment/tokenizer (QRIS Generation)", () => {
+    it("should require order_id and gross_amount", () => {
       const orderData = {
-        order_id: "ORDER-123",
+        order_id: "GS-123-abc",
         gross_amount: 500000,
       };
 
@@ -28,28 +30,7 @@ describe("Payment API", () => {
       expect(orderData.gross_amount).toBeGreaterThan(0);
     });
 
-    it("should include customer details from session", async () => {
-      const mockSession = {
-        user: {
-          id: "user-123",
-          name: "John Doe",
-          email: "john@example.com",
-          role: "user",
-        },
-      };
-
-      const customerDetails = {
-        first_name: mockSession.user.name?.split(" ")[0] || "Customer",
-        last_name: mockSession.user.name?.split(" ").slice(1).join(" ") || "",
-        email: mockSession.user.email || "",
-      };
-
-      expect(customerDetails.first_name).toBe("John");
-      expect(customerDetails.last_name).toBe("Doe");
-      expect(customerDetails.email).toBe("john@example.com");
-    });
-
-    it("should round gross_amount to integer", async () => {
+    it("should round gross_amount to integer for DOKU", () => {
       const grossAmount = 123456.78;
       const rounded = Math.round(grossAmount);
 
@@ -57,18 +38,91 @@ describe("Payment API", () => {
       expect(Number.isInteger(rounded)).toBe(true);
     });
 
-    it("should reject requests without authentication", async () => {
+    it("should reject requests without authentication", () => {
       const mockSession = null;
-
       expect(mockSession).toBeNull();
       // In the actual API, this would return 401 Unauthorized
     });
 
-    it("should handle transaction creation errors", async () => {
-      // Test that error handling logic works correctly
-      const createTransactionMock = vi.fn().mockRejectedValue(new Error("Midtrans error"));
-      
-      await expect(createTransactionMock()).rejects.toThrow("Midtrans error");
+    it("should handle QRIS generation errors gracefully", async () => {
+      const { generateQRIS } = await import("@/lib/doku");
+      const mockGenerateQRIS = vi.mocked(generateQRIS);
+      mockGenerateQRIS.mockRejectedValueOnce(new Error("DOKU API Error"));
+
+      await expect(mockGenerateQRIS({
+        partnerReferenceNo: "TEST-ORDER",
+        amount: 50000,
+      })).rejects.toThrow("DOKU API Error");
+    });
+  });
+
+  describe("Notification Webhook Signature Verification", () => {
+    it("should verify valid notification signatures", async () => {
+      const { verifyNotificationSignature } = await import("@/lib/doku");
+      const isValid = verifyNotificationSignature(
+        "POST",
+        "/api/payment/notification",
+        "mock-access-token",
+        '{"partnerReferenceNo":"GS-123-abc","transactionStatusDesc":"SUCCESS"}',
+        "2026-07-28T10:00:00+07:00",
+        "valid-signature"
+      );
+
+      expect(isValid).toBe(true);
+    });
+
+    it("should map DOKU SUCCESS status to 'paid'", () => {
+      const transactionStatus = "SUCCESS";
+      const statusUpper = transactionStatus.toUpperCase();
+
+      let orderStatus: "pending" | "paid" | "cancelled" = "pending";
+      if (statusUpper === "00" || statusUpper === "SUCCESS" || statusUpper === "PAID") {
+        orderStatus = "paid";
+      }
+
+      expect(orderStatus).toBe("paid");
+    });
+
+    it("should map DOKU EXPIRED status to 'cancelled'", () => {
+      const transactionStatus = "EXPIRED";
+      const statusUpper = transactionStatus.toUpperCase();
+
+      let orderStatus: "pending" | "paid" | "cancelled" = "pending";
+      if (statusUpper === "EXPIRED" || statusUpper === "FAILED" || statusUpper === "CANCELLED") {
+        orderStatus = "cancelled";
+      }
+
+      expect(orderStatus).toBe("cancelled");
+    });
+
+    it("should keep pending for unknown statuses", () => {
+      const transactionStatus = "UNKNOWN";
+      const statusUpper = transactionStatus.toUpperCase();
+
+      let orderStatus: "pending" | "paid" | "cancelled" = "pending";
+      if (statusUpper === "00" || statusUpper === "SUCCESS" || statusUpper === "PAID") {
+        orderStatus = "paid";
+      } else if (statusUpper === "EXPIRED" || statusUpper === "FAILED" || statusUpper === "CANCELLED") {
+        orderStatus = "cancelled";
+      }
+
+      expect(orderStatus).toBe("pending");
+    });
+  });
+
+  describe("QRIS Data Format", () => {
+    it("should format amount with 2 decimal places", () => {
+      const amount = 150000;
+      const formatted = amount.toFixed(2);
+
+      expect(formatted).toBe("150000.00");
+    });
+
+    it("should generate unique external IDs", () => {
+      const id1 = `${Date.now()}-${crypto.randomUUID().substring(0, 8)}`;
+      const id2 = `${Date.now()}-${crypto.randomUUID().substring(0, 8)}`;
+
+      expect(id1).not.toBe(id2);
     });
   });
 });

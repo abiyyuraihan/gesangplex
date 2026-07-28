@@ -1,34 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
-import midtransClient from "midtrans-client";
+import { generateQRIS } from "@/lib/doku";
 
-interface TokenizerRequestBody {
+interface QRISRequestBody {
   order_id: string;
   gross_amount: number;
-  customer_details?: {
-    first_name?: string;
-    last_name?: string;
-    email?: string;
-    phone?: string;
-  };
-  item_details?: Array<{
-    id: string;
-    price: number;
-    quantity: number;
-    name: string;
-  }>;
 }
 
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    
+
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body: TokenizerRequestBody = await request.json();
-    const { order_id, gross_amount, customer_details, item_details } = body;
+    const body: QRISRequestBody = await request.json();
+    const { order_id, gross_amount } = body;
 
     if (!order_id || !gross_amount) {
       return NextResponse.json(
@@ -37,48 +25,30 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const snap = new midtransClient.Snap({
-      isProduction: process.env.MIDTRANS_IS_PRODUCTION === "true",
-      serverKey: process.env.MIDTRANS_SERVER_KEY!,
-      clientKey: process.env.MIDTRANS_CLIENT_KEY!,
+    const amount = Math.round(gross_amount);
+
+    // Generate QRIS via DOKU
+    const qrisResult = await generateQRIS({
+      partnerReferenceNo: order_id,
+      amount,
+      validityPeriod: 30, // 30 minutes
     });
 
-    const baseUrl = process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
-
-    const transactionDetails = {
-      transaction_details: {
-        order_id,
-        gross_amount: Math.round(gross_amount),
-      },
-      customer_details: customer_details || {
-        first_name: session.user.name?.split(" ")[0] || "Customer",
-        last_name: session.user.name?.split(" ").slice(1).join(" ") || "",
-        email: session.user.email || "",
-      },
-      item_details: item_details || [
-        {
-          id: order_id,
-          price: Math.round(gross_amount),
-          quantity: 1,
-          name: `Order #${order_id}`,
-        },
-      ],
-      callbacks: {
-        finish: `${baseUrl}/orders`,
-      },
-    };
-
-    const transaction = await snap.createTransaction(transactionDetails);
+    // Calculate expiry time
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 
     return NextResponse.json({
       success: true,
-      token: transaction.token,
-      redirect_url: transaction.redirect_url,
+      qrContent: qrisResult.qrContent,
+      qrUrl: qrisResult.qrUrl || null,
+      referenceNo: qrisResult.referenceNo,
+      partnerReferenceNo: qrisResult.partnerReferenceNo,
+      expiresAt,
     });
   } catch (error) {
-    console.error("Error creating payment token:", error);
+    console.error("Error generating QRIS:", error);
     return NextResponse.json(
-      { error: "Failed to create payment token" },
+      { error: "Failed to generate QRIS payment code" },
       { status: 500 }
     );
   }

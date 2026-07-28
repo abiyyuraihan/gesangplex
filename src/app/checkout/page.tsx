@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { useCartStore } from '@/store/useCartStore';
@@ -9,11 +9,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
-import { MapPin, Truck, CreditCard, CheckCircle, Loader2, AlertCircle } from 'lucide-react';
+import { MapPin, Truck, CreditCard, CheckCircle, Loader2, AlertCircle, Timer, QrCode } from 'lucide-react';
 import AsyncSelect from 'react-select/async';
 import { toast } from 'sonner';
 import { formatCurrency } from '@/lib/utils';
 import { AuthModal } from '@/components/auth/AuthModal';
+import { QRCodeSVG } from 'qrcode.react';
 
 // Types
 interface Area {
@@ -60,6 +61,16 @@ export default function CheckoutPage() {
   const [isLoadingRates, setIsLoadingRates] = useState(false);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
 
+  // QRIS Payment State
+  const [qrContent, setQrContent] = useState<string | null>(null);
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [paymentOrderId, setPaymentOrderId] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [timeRemaining, setTimeRemaining] = useState<number>(0);
+  const [paymentStatus, setPaymentStatus] = useState<'idle' | 'waiting' | 'success' | 'expired'>('idle');
+  const pollingRef = useRef<NodeJS.Timeout | null>(null);
+  const countdownRef = useRef<NodeJS.Timeout | null>(null);
+
   // Auth Check
   useEffect(() => {
     if (status === 'unauthenticated') {
@@ -67,17 +78,61 @@ export default function CheckoutPage() {
     }
   }, [status]);
 
+  // Cleanup polling and countdown on unmount
   useEffect(() => {
-    // Inject Midtrans Snap Script
-    const script = document.createElement('script');
-    script.src = 'https://app.sandbox.midtrans.com/snap/snap.js';
-    script.setAttribute('data-client-key', process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY || '');
-    document.body.appendChild(script);
-
     return () => {
-      document.body.removeChild(script);
+      if (pollingRef.current) clearInterval(pollingRef.current);
+      if (countdownRef.current) clearInterval(countdownRef.current);
     };
   }, []);
+
+  // Countdown timer
+  useEffect(() => {
+    if (!expiresAt || paymentStatus !== 'waiting') return;
+
+    const updateCountdown = () => {
+      const remaining = Math.max(0, new Date(expiresAt).getTime() - Date.now());
+      setTimeRemaining(remaining);
+
+      if (remaining <= 0) {
+        setPaymentStatus('expired');
+        if (pollingRef.current) clearInterval(pollingRef.current);
+        if (countdownRef.current) clearInterval(countdownRef.current);
+      }
+    };
+
+    updateCountdown();
+    countdownRef.current = setInterval(updateCountdown, 1000);
+
+    return () => {
+      if (countdownRef.current) clearInterval(countdownRef.current);
+    };
+  }, [expiresAt, paymentStatus]);
+
+  // Poll payment status
+  const startPolling = useCallback((orderId: string) => {
+    if (pollingRef.current) clearInterval(pollingRef.current);
+
+    pollingRef.current = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/payment/status?orderId=${encodeURIComponent(orderId)}`);
+        if (!res.ok) return;
+
+        const data = await res.json();
+
+        if (data.status === 'paid') {
+          setPaymentStatus('success');
+          if (pollingRef.current) clearInterval(pollingRef.current);
+          if (countdownRef.current) clearInterval(countdownRef.current);
+          toast.success('Payment Successful!', { description: `Order confirmed` });
+          clearCart();
+          setTimeout(() => router.push('/orders'), 2000);
+        }
+      } catch {
+        // Silently retry on next poll
+      }
+    }, 5000); // Poll every 5 seconds
+  }, [clearCart, router]);
 
   // Handlers
   const loadAreas = async (inputValue: string) => {
@@ -153,6 +208,7 @@ export default function CheckoutPage() {
           insuranceCost: 0,
           totalAmount: grossAmount,
           status: 'pending',
+          paymentToken: orderId, // Store orderId as paymentToken for webhook matching
           items: items.map(item => ({
             productId: item.productId || item.id,
             quantity: item.quantity,
@@ -166,66 +222,41 @@ export default function CheckoutPage() {
         throw new Error(errData.error || 'Failed to create order');
       }
 
-      // 2. Generate payment token
+      // 2. Generate QRIS payment code
       const res = await fetch('/api/payment/tokenizer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           order_id: orderId,
           gross_amount: grossAmount,
-          customer_details: {
-            first_name: session?.user?.name?.split(' ')[0] || 'Customer',
-            last_name: session?.user?.name?.split(' ').slice(1).join(' ') || '',
-            email: session?.user?.email,
-            phone: address.phone,
-          },
-          item_details: [
-            ...items.map(item => ({
-              id: item.id,
-              price: item.price,
-              quantity: item.quantity,
-              name: item.name,
-            })),
-            ...(selectedRate ? [{
-              id: 'shipping',
-              price: selectedRate.price,
-              quantity: 1,
-              name: `Shipping (${selectedRate.courier_name})`,
-            }] : []),
-          ],
         }),
       });
 
-      if (!res.ok) throw new Error('Payment token generation failed');
+      if (!res.ok) throw new Error('QRIS generation failed');
       
-      const { token } = await res.json();
+      const qrisData = await res.json();
 
-      // 3. Trigger Snap payment
-      if (window.snap) {
-        window.snap.pay(token, {
-          onSuccess: (result: any) => {
-            toast.success('Payment Successful!', { description: 'Order ID: ' + result.order_id });
-            clearCart();
-            router.push('/orders');
-          },
-          onPending: (result: any) => {
-            toast.info('Payment Pending', { description: 'Please complete payment.' });
-            clearCart();
-            router.push('/orders');
-          },
-          onError: (result: any) => {
-            toast.error('Payment Failed');
-          },
-          onClose: () => {
-            toast.warning('Payment popup closed');
-          }
-        });
-      }
+      // 3. Show QR code and start polling
+      setQrContent(qrisData.qrContent);
+      setQrUrl(qrisData.qrUrl || null);
+      setPaymentOrderId(orderId);
+      setExpiresAt(qrisData.expiresAt);
+      setPaymentStatus('waiting');
+      startPolling(orderId);
+
     } catch (error) {
       toast.error('Payment error. Please try again.');
+      console.error('Payment error:', error);
     } finally {
       setIsProcessingPayment(false);
     }
+  };
+
+  const formatTime = (ms: number) => {
+    const totalSeconds = Math.floor(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   };
 
   if (items.length === 0) {
@@ -387,6 +418,7 @@ export default function CheckoutPage() {
                   <CardTitle>Payment</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-6">
+                  {/* Payment Summary */}
                   <div className="bg-zinc-50 dark:bg-zinc-900 p-6 rounded-lg space-y-4">
                      <div className="flex justify-between">
                        <span>Subtotal</span>
@@ -409,16 +441,107 @@ export default function CheckoutPage() {
                      </div>
                   </div>
 
-                  <div className="flex gap-4">
-                    <Button variant="outline" onClick={() => setCurrentStep(2)}>Back</Button>
-                    <Button 
-                      className="flex-1 bg-gold hover:bg-gold/90 text-white h-12 text-lg font-bold shadow-lg shadow-gold/20"
-                      onClick={handlePayment}
-                      disabled={isProcessingPayment}
-                    >
-                       {isProcessingPayment ? <Loader2 className="w-5 h-5 animate-spin mr-2" /> : 'Pay Now'}
-                    </Button>
-                  </div>
+                  {/* QRIS Payment Display */}
+                  {paymentStatus === 'idle' && (
+                    <div className="flex gap-4">
+                      <Button variant="outline" onClick={() => setCurrentStep(2)}>Back</Button>
+                      <Button 
+                        className="flex-1 bg-gold hover:bg-gold/90 text-white h-12 text-lg font-bold shadow-lg shadow-gold/20"
+                        onClick={handlePayment}
+                        disabled={isProcessingPayment}
+                      >
+                         {isProcessingPayment ? (
+                           <>
+                             <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                             Generating QR Code...
+                           </>
+                         ) : (
+                           <>
+                             <QrCode className="w-5 h-5 mr-2" />
+                             Pay with QRIS
+                           </>
+                         )}
+                      </Button>
+                    </div>
+                  )}
+
+                  {paymentStatus === 'waiting' && qrContent && (
+                    <div className="flex flex-col items-center space-y-6">
+                      {/* QR Code */}
+                      <div className="bg-white p-6 rounded-2xl shadow-lg border border-zinc-200">
+                        {qrUrl ? (
+                          <img 
+                            src={qrUrl} 
+                            alt="QRIS Payment Code"
+                            className="w-64 h-64 object-contain"
+                          />
+                        ) : (
+                          <QRCodeSVG
+                            value={qrContent}
+                            size={256}
+                            bgColor="#ffffff"
+                            fgColor="#000000"
+                            level="M"
+                            includeMargin={false}
+                          />
+                        )}
+                      </div>
+
+                      {/* QRIS Label */}
+                      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                        <QrCode className="w-4 h-4" />
+                        <span>Scan with any e-wallet app (GoPay, OVO, DANA, ShopeePay, etc.)</span>
+                      </div>
+
+                      {/* Countdown Timer */}
+                      <div className="flex items-center gap-2 text-sm">
+                        <Timer className="w-4 h-4 text-orange-500" />
+                        <span className={`font-mono font-bold text-lg ${timeRemaining < 300000 ? 'text-red-500' : 'text-orange-500'}`}>
+                          {formatTime(timeRemaining)}
+                        </span>
+                        <span className="text-muted-foreground">remaining</span>
+                      </div>
+
+                      {/* Waiting indicator */}
+                      <div className="flex items-center gap-2 px-4 py-2 bg-blue-50 dark:bg-blue-950 rounded-full">
+                        <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
+                        <span className="text-sm text-blue-700 dark:text-blue-300">Waiting for payment...</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {paymentStatus === 'success' && (
+                    <div className="flex flex-col items-center space-y-4 py-8">
+                      <div className="w-16 h-16 bg-green-100 dark:bg-green-900 rounded-full flex items-center justify-center">
+                        <CheckCircle className="w-10 h-10 text-green-600" />
+                      </div>
+                      <h3 className="text-xl font-bold text-green-600">Payment Successful!</h3>
+                      <p className="text-muted-foreground">Redirecting to your orders...</p>
+                      <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
+                    </div>
+                  )}
+
+                  {paymentStatus === 'expired' && (
+                    <div className="flex flex-col items-center space-y-4 py-8">
+                      <div className="w-16 h-16 bg-red-100 dark:bg-red-900 rounded-full flex items-center justify-center">
+                        <AlertCircle className="w-10 h-10 text-red-600" />
+                      </div>
+                      <h3 className="text-xl font-bold text-red-600">QR Code Expired</h3>
+                      <p className="text-muted-foreground">The payment window has expired. Please try again.</p>
+                      <Button 
+                        className="bg-gold hover:bg-gold/90 text-white"
+                        onClick={() => {
+                          setPaymentStatus('idle');
+                          setQrContent(null);
+                          setQrUrl(null);
+                          setPaymentOrderId(null);
+                          setExpiresAt(null);
+                        }}
+                      >
+                        Generate New QR Code
+                      </Button>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             )}
