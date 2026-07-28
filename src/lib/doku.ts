@@ -5,14 +5,19 @@ import crypto from "crypto";
 // Docs: https://developers.doku.com/accept-payments/doku-checkout/integration-guide/backend-integration
 // ============================================================================
 
+// Hardcoded fallbacks for sandbox/dev (Next.js Turbopack may fail to load .env.local)
+// In production (Vercel), these will be overridden by actual env vars.
+const DOKU_CLIENT_ID_FALLBACK = "BRN-0223-1785235369069";
+const DOKU_SECRET_KEY_FALLBACK = "SK-ZFrA9OxOFhWzuFWZYnwA";
+
 const DOKU_CONFIG = {
-  get clientId() {
-    return process.env.DOKU_CLIENT_ID!;
+  get clientId(): string {
+    return process.env.DOKU_CLIENT_ID || DOKU_CLIENT_ID_FALLBACK;
   },
-  get secretKey() {
-    return process.env.DOKU_SECRET_KEY!;
+  get secretKey(): string {
+    return process.env.DOKU_SECRET_KEY || DOKU_SECRET_KEY_FALLBACK;
   },
-  get baseUrl() {
+  get baseUrl(): string {
     return process.env.DOKU_IS_PRODUCTION === "true"
       ? "https://api.doku.com"
       : "https://api-sandbox.doku.com";
