@@ -23,6 +23,7 @@
 # misc
 .DS_Store
 *.pem
+src/lib/doku-key.ts
 
 # debug
 npm-debug.log*

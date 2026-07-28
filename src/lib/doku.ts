@@ -1,23 +1,9 @@
 import crypto from "crypto";
+import { DOKU_PRIVATE_KEY } from "@/lib/doku-key";
 
 // ============================================================================
 // CONFIGURATION
 // ============================================================================
-
-function loadPrivateKey(): string {
-  const envKey = process.env.DOKU_PRIVATE_KEY;
-  if (!envKey) {
-    throw new Error("DOKU_PRIVATE_KEY environment variable is not set.");
-  }
-
-  // If it already looks like a PEM key, use as-is
-  if (envKey.includes("-----BEGIN")) {
-    return envKey.replace(/\\n/g, "\n");
-  }
-
-  // Otherwise, decode from base64
-  return Buffer.from(envKey, "base64").toString("utf8");
-}
 
 const DOKU_CONFIG = {
   get clientId() {
@@ -27,7 +13,7 @@ const DOKU_CONFIG = {
     return process.env.DOKU_SECRET_KEY!;
   },
   get privateKey() {
-    return loadPrivateKey();
+    return DOKU_PRIVATE_KEY;
   },
   get merchantId() {
     return process.env.DOKU_MERCHANT_ID!;
