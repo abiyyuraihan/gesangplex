@@ -46,9 +46,10 @@ export async function POST(request: NextRequest) {
       expiresAt,
     });
   } catch (error) {
-    console.error("Error generating QRIS:", error);
+    const errorMessage = error instanceof Error ? error.message : "Unknown error";
+    console.error("Error generating QRIS:", errorMessage, error);
     return NextResponse.json(
-      { error: "Failed to generate QRIS payment code" },
+      { error: "Failed to generate QRIS payment code", details: errorMessage },
       { status: 500 }
     );
   }

@@ -12,7 +12,14 @@ const DOKU_CONFIG = {
     return process.env.DOKU_SECRET_KEY!;
   },
   get privateKey() {
-    return process.env.DOKU_PRIVATE_KEY!;
+    let key = process.env.DOKU_PRIVATE_KEY!;
+    // Handle escaped newlines from .env files
+    key = key.replace(/\\n/g, "\n");
+    // If the key doesn't have PEM headers, wrap it
+    if (!key.includes("-----BEGIN")) {
+      key = `-----BEGIN PRIVATE KEY-----\n${key}\n-----END PRIVATE KEY-----`;
+    }
+    return key;
   },
   get merchantId() {
     return process.env.DOKU_MERCHANT_ID!;
