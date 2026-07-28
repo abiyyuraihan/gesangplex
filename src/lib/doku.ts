@@ -1,37 +1,22 @@
 import crypto from "crypto";
-import fs from "fs";
-import path from "path";
 
 // ============================================================================
 // CONFIGURATION
 // ============================================================================
 
 function loadPrivateKey(): string {
-  // 1. Try reading from file first (most reliable)
-  try {
-    const keyPath = path.join(process.cwd(), "scripts", "keys", "private.pem");
-    const key = fs.readFileSync(keyPath, "utf8");
-    if (key) return key;
-  } catch {
-    // File not found, fall through to env var
-  }
-
-  // 2. Fallback to env var
   const envKey = process.env.DOKU_PRIVATE_KEY;
   if (!envKey) {
-    throw new Error(
-      "DOKU private key not found. Place it at scripts/keys/private.pem or set DOKU_PRIVATE_KEY env var."
-    );
+    throw new Error("DOKU_PRIVATE_KEY environment variable is not set.");
   }
 
-  let key = envKey;
-  // Handle escaped newlines from .env files
-  key = key.replace(/\\n/g, "\n");
-  // If the key doesn't have PEM headers, wrap it
-  if (!key.includes("-----BEGIN")) {
-    key = `-----BEGIN PRIVATE KEY-----\n${key}\n-----END PRIVATE KEY-----`;
+  // If it already looks like a PEM key, use as-is
+  if (envKey.includes("-----BEGIN")) {
+    return envKey.replace(/\\n/g, "\n");
   }
-  return key;
+
+  // Otherwise, decode from base64
+  return Buffer.from(envKey, "base64").toString("utf8");
 }
 
 const DOKU_CONFIG = {
