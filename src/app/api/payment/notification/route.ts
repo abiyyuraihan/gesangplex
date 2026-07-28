@@ -6,63 +6,54 @@ import { verifyNotificationSignature } from "@/lib/doku";
 
 /**
  * DOKU Payment Notification Webhook
- * 
- * DOKU sends a POST request to this endpoint when a QRIS payment is completed.
+ *
+ * DOKU sends a POST request to this endpoint when a payment status changes.
  * We verify the signature and update the order status accordingly.
  */
 export async function POST(request: NextRequest) {
   try {
-    // Read the raw body for signature verification
     const rawBody = await request.text();
     const body = JSON.parse(rawBody);
 
-    // Extract DOKU headers
-    const timestamp = request.headers.get("x-timestamp") || "";
-    const signature = request.headers.get("x-signature") || "";
-    const authorization = request.headers.get("authorization") || "";
-
-    // Extract access token from Authorization header
-    const accessToken = authorization.replace("Bearer ", "");
+    // Extract DOKU headers for signature verification
+    const clientId = request.headers.get("client-id") || "";
+    const requestId = request.headers.get("request-id") || "";
+    const requestTimestamp = request.headers.get("request-timestamp") || "";
+    const signature = request.headers.get("signature") || "";
 
     // Verify the notification signature
-    const endpointUrl = "/api/payment/notification";
     const isValid = verifyNotificationSignature(
-      "POST",
-      endpointUrl,
-      accessToken,
+      clientId,
+      requestId,
+      requestTimestamp,
+      "/api/payment/notification",
       rawBody,
-      timestamp,
       signature
     );
 
     if (!isValid) {
       console.error("Invalid DOKU notification signature");
       return NextResponse.json(
-        {
-          responseCode: "4017300",
-          responseMessage: "Unauthorized. Invalid Signature.",
-        },
+        { error: "Unauthorized. Invalid Signature." },
         { status: 401 }
       );
     }
 
-    // Extract payment details from the notification body
-    const partnerReferenceNo = body.originalPartnerReferenceNo || body.partnerReferenceNo;
-    const transactionStatus = body.latestTransactionStatus || body.transactionStatusDesc;
-    const amount = body.amount?.value;
+    // Extract payment details from the notification
+    const invoiceNumber =
+      body.order?.invoice_number || body.transaction?.original_request_id;
+    const transactionStatus =
+      body.transaction?.status || body.service?.status;
 
     console.log("DOKU Payment Notification:", {
-      partnerReferenceNo,
+      invoiceNumber,
       transactionStatus,
-      amount,
+      body: JSON.stringify(body).substring(0, 500),
     });
 
-    if (!partnerReferenceNo) {
+    if (!invoiceNumber) {
       return NextResponse.json(
-        {
-          responseCode: "4007300",
-          responseMessage: "Bad Request. Missing partnerReferenceNo.",
-        },
+        { error: "Missing invoice_number" },
         { status: 400 }
       );
     }
@@ -71,26 +62,30 @@ export async function POST(request: NextRequest) {
     let orderStatus: "pending" | "paid" | "cancelled" = "pending";
     const statusUpper = (transactionStatus || "").toUpperCase();
 
-    if (statusUpper === "00" || statusUpper === "SUCCESS" || statusUpper === "PAID") {
+    if (statusUpper === "SUCCESS" || statusUpper === "PAID") {
       orderStatus = "paid";
-    } else if (statusUpper === "EXPIRED" || statusUpper === "FAILED" || statusUpper === "CANCELLED") {
+    } else if (
+      statusUpper === "EXPIRED" ||
+      statusUpper === "FAILED" ||
+      statusUpper === "CANCELLED" ||
+      statusUpper === "VOIDED"
+    ) {
       orderStatus = "cancelled";
     }
 
-    // Find the order by matching the partnerReferenceNo stored in paymentToken
-    // We stored the order_id as the partnerReferenceNo during QRIS generation
+    // Find the order by matching the invoice number stored in paymentToken
     const existingOrders = await db
       .select()
       .from(orders)
-      .where(eq(orders.paymentToken, partnerReferenceNo))
+      .where(eq(orders.paymentToken, invoiceNumber))
       .limit(1);
 
     if (existingOrders.length === 0) {
-      console.warn("Order not found for partnerReferenceNo:", partnerReferenceNo);
-      return NextResponse.json({
-        responseCode: "4047300",
-        responseMessage: "Transaction Not Found.",
-      }, { status: 404 });
+      console.warn("Order not found for invoiceNumber:", invoiceNumber);
+      return NextResponse.json(
+        { error: "Order not found" },
+        { status: 404 }
+      );
     }
 
     // Update order status
@@ -100,22 +95,17 @@ export async function POST(request: NextRequest) {
         status: orderStatus,
         updatedAt: new Date(),
       })
-      .where(eq(orders.paymentToken, partnerReferenceNo));
+      .where(eq(orders.paymentToken, invoiceNumber));
 
-    console.log(`Order ${partnerReferenceNo} updated to status: ${orderStatus}`);
+    console.log(
+      `Order ${invoiceNumber} updated to status: ${orderStatus}`
+    );
 
-    // Return success response in DOKU expected format
-    return NextResponse.json({
-      responseCode: "2007300",
-      responseMessage: "Success",
-    });
+    return NextResponse.json({ message: "OK" });
   } catch (error) {
     console.error("Error processing DOKU notification:", error);
     return NextResponse.json(
-      {
-        responseCode: "5007300",
-        responseMessage: "Internal Server Error",
-      },
+      { error: "Internal Server Error" },
       { status: 500 }
     );
   }

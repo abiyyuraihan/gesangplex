@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
-import { generateQRIS } from "@/lib/doku";
+import { createCheckout } from "@/lib/doku";
 
-interface QRISRequestBody {
+interface CheckoutRequestBody {
   order_id: string;
   gross_amount: number;
 }
@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body: QRISRequestBody = await request.json();
+    const body: CheckoutRequestBody = await request.json();
     const { order_id, gross_amount } = body;
 
     if (!order_id || !gross_amount) {
@@ -25,31 +25,31 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const amount = Math.round(gross_amount);
+    // Get the base URL for callback
+    const protocol = request.headers.get("x-forwarded-proto") || "http";
+    const host = request.headers.get("host") || "localhost:3000";
+    const callbackUrl = `${protocol}://${host}/orders`;
 
-    // Generate QRIS via DOKU
-    const qrisResult = await generateQRIS({
-      partnerReferenceNo: order_id,
-      amount,
-      validityPeriod: 30, // 30 minutes
+    // Create DOKU Checkout session
+    const result = await createCheckout({
+      invoiceNumber: order_id,
+      amount: gross_amount,
+      callbackUrl,
+      paymentDueDate: 30,
     });
-
-    // Calculate expiry time
-    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 
     return NextResponse.json({
       success: true,
-      qrContent: qrisResult.qrContent,
-      qrUrl: qrisResult.qrUrl || null,
-      referenceNo: qrisResult.referenceNo,
-      partnerReferenceNo: qrisResult.partnerReferenceNo,
-      expiresAt,
+      paymentUrl: result.response.payment.url,
+      tokenId: result.response.payment.token_id,
+      expiredDate: result.response.payment.expired_date,
     });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : "Unknown error";
-    console.error("Error generating QRIS:", errorMessage, error);
+    const errorMessage =
+      error instanceof Error ? error.message : "Unknown error";
+    console.error("Error creating DOKU checkout:", errorMessage, error);
     return NextResponse.json(
-      { error: "Failed to generate QRIS payment code", details: errorMessage },
+      { error: "Failed to create payment", details: errorMessage },
       { status: 500 }
     );
   }

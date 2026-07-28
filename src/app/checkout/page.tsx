@@ -222,7 +222,7 @@ export default function CheckoutPage() {
         throw new Error(errData.error || 'Failed to create order');
       }
 
-      // 2. Generate QRIS payment code
+      // 2. Create DOKU Checkout session
       const res = await fetch('/api/payment/tokenizer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -232,17 +232,16 @@ export default function CheckoutPage() {
         }),
       });
 
-      if (!res.ok) throw new Error('QRIS generation failed');
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.details || 'Payment creation failed');
+      }
       
-      const qrisData = await res.json();
+      const paymentData = await res.json();
 
-      // 3. Show QR code and start polling
-      setQrContent(qrisData.qrContent);
-      setQrUrl(qrisData.qrUrl || null);
-      setPaymentOrderId(orderId);
-      setExpiresAt(qrisData.expiresAt);
-      setPaymentStatus('waiting');
-      startPolling(orderId);
+      // 3. Clear the cart and redirect to DOKU's checkout page
+      clearCart();
+      window.location.href = paymentData.paymentUrl;
 
     } catch (error) {
       toast.error('Payment error. Please try again.');
